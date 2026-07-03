@@ -5,6 +5,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build": "tsc",
     "gateway": "tsx gateway/src/server.ts",
     "patient": "tsx services/patient-service/src/index.ts",
     "appointment": "tsx services/appointment-service/src/index.ts",

@@ -95,7 +95,8 @@ breaker.
 
 ## Running it
 
-Requires Node 20+.
+Requires Node 20+. For production builds, environment variables, and a systemd
+example, see [SETUP.md](SETUP.md).
 
 ```bash
 npm install
