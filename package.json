@@ -1,0 +1,28 @@
+{
+  "name": "microsplit",
+  "version": "1.0.0",
+  "description": "A small monolith-to-microservices split with an API gateway, service discovery, circuit breakers, and an orchestrated saga",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "gateway": "tsx gateway/src/server.ts",
+    "patient": "tsx services/patient-service/src/index.ts",
+    "appointment": "tsx services/appointment-service/src/index.ts",
+    "notification": "tsx services/notification-service/src/index.ts",
+    "start:all": "concurrently -n gateway,patient,appt,notif -c blue,green,yellow,magenta \"npm:gateway\" \"npm:patient\" \"npm:appointment\" \"npm:notification\"",
+    "demo": "tsx scripts/demo.ts",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^20.14.0",
+    "concurrently": "^8.2.2",
+    "tsx": "^4.16.0",
+    "typescript": "^5.5.0",
+    "vitest": "^2.0.0"
+  }
+}
