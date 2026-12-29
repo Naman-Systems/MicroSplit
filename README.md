@@ -1,140 +1,144 @@
 # MicroSplit
 
-A small monolith split into three microservices behind a hand-written API
-gateway. It's a portfolio piece for showing a handful of distributed-systems
-patterns working together, not a full application:
+> A small monolith split into three microservices behind a hand-written API gateway, built to show core distributed-systems patterns working together.
 
-- **Service ownership** — three services, each owning its own data, talking
-  only over HTTP. No shared database.
-- **Service discovery** — services register themselves with the gateway on
-  startup; the gateway looks them up by name instead of using hardcoded URLs.
-- **Circuit breakers** — the gateway trips a per-service breaker when a service
-  starts failing, so it fails fast instead of hanging on every call, and
-  recovers on its own once the service is healthy again.
-- **Orchestrated saga** — booking an appointment spans all three services; if a
-  later step fails, the earlier step is compensated (undone) rather than left
-  half-done.
+![Node](https://img.shields.io/badge/node-20%2B-339933?logo=node.js&logoColor=white)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
 
-## Service map
+This is a portfolio project, not a full application. The domain (booking an appointment) is deliberately small so the patterns stay easy to read.
 
-```
-                          ┌────────────────────────────┐
-      client  ───────────▶│          Gateway           │  :3000
-   POST /book-appointment │                            │
-   GET  /api/<svc>/<path> │  registry (discovery)      │
-                          │  circuit breaker per svc   │
-                          │  book-appointment saga     │
-                          └───────┬────────┬───────┬───┘
-                                  │        │       │
-                  looks up name   │        │       │  (all HTTP, no shared DB)
-                                  ▼        ▼       ▼
-                        ┌──────────┐ ┌──────────┐ ┌──────────────┐
-                        │ patient  │ │appointmnt│ │ notification │
-                        │ service  │ │ service  │ │   service    │
-                        │  :4001   │ │  :4002   │ │    :4003     │
-                        │ patients │ │ appts    │ │ (mocked send)│
-                        │ in-mem   │ │ in-mem   │ │              │
-                        └──────────┘ └──────────┘ └──────────────┘
-```
+| Pattern | What it does here | Where to look |
+|---|---|---|
+| **Service ownership** | Each service owns its data and is reached only over HTTP. No shared database. | `services/` |
+| **Service discovery** | Services register with the gateway on startup and are looked up by name, not hardcoded URL. | `gateway/src/discovery/registry.ts` |
+| **Circuit breaker** | A failing service is cut off so calls fail fast, then probed for recovery. | `gateway/src/circuitBreaker.ts` |
+| **Orchestrated saga** | A booking spans three services; if a later step fails, the reservation is cancelled. | `gateway/src/saga/bookAppointmentSaga.ts` |
 
-Each service registers with the gateway on startup and re-announces on a timer,
-so restarting a service on a different port heals automatically.
+## Contents
 
-## Book-appointment saga
+- [Quick start](#quick-start)
+- [Architecture](#architecture)
+- [Book-appointment saga](#book-appointment-saga)
+- [Circuit breaker](#circuit-breaker)
+- [API](#api)
+- [Tests](#tests)
+- [Project layout](#project-layout)
+- [Design decisions](#design-decisions)
+- [Limitations](#limitations)
 
-The gateway is the orchestrator. It drives each step and, on failure, runs the
-matching compensation.
+## Quick start
 
-```
-  POST /book-appointment {patientId, slot}
-        │
-        ▼
-  ┌─ step 1 ─ appointment-service: reserve slot ........ (pending)
-  │     │ ok
-  │     ▼
-  ├─ step 2 ─ patient-service: patient exists?
-  │     │ ok                         │ 404 / error
-  │     ▼                            ▼
-  ├─ step 3 ─ notification: send   COMPENSATE ──▶ appointment-service:
-  │     │ ok            │ error        cancel reservation (cancelled)
-  │     ▼              └──────────────▶ (same compensation)
-  └─ finalize ─ appointment-service: confirm .......... (confirmed)
-        │
-        ▼
-   booked
-```
-
-Happy path leaves the appointment `confirmed`. Any failure after step 1 leaves
-it `cancelled` — never half-booked.
-
-## Circuit breaker states
-
-One breaker per service, inside the gateway. Threshold: 3 failures. Cooldown: 5s.
-
-```
-                 failures >= threshold
-      ┌────────┐ ───────────────────────▶ ┌────────┐
-      │ CLOSED │                           │  OPEN  │
-      │ (calls │ ◀───────────────────────  │ (fail  │
-      │  pass) │        probe succeeds      │  fast) │
-      └────────┘                           └────────┘
-           ▲                                    │
-           │                                    │ cooldown elapsed
-           │        ┌───────────┐               │
-           └────────│ HALF-OPEN │◀──────────────┘
-        probe ok    │ (let one  │
-                    │  through) │──┐
-                    └───────────┘  │ probe fails
-                          ▲        │
-                          └────────┘  back to OPEN
-```
-
-Only a 5xx or a transport error counts as a failure. A 404 is a valid answer
-(the service is up, it just doesn't have that record), so it does not trip the
-breaker.
-
-## Running it
-
-Requires Node 20+. For production builds, environment variables, and a systemd
-example, see [SETUP.md](SETUP.md).
+Requires **Node 20+**.
 
 ```bash
+git clone https://github.com/NamanBharsakale/microsplit.git
+cd microsplit
 npm install
 npm run start:all      # gateway :3000 + all three services
 ```
 
-In another terminal:
+In a second terminal:
 
 ```bash
-npm run demo           # runs the happy path and a compensating failure
+npm run demo           # happy path, then a compensating failure
 ```
 
-Useful gateway endpoints for poking at it by hand:
+For production builds, environment variables and a systemd example, see [SETUP.md](SETUP.md).
 
-| Endpoint                         | What it does                                  |
-|----------------------------------|-----------------------------------------------|
-| `GET  /services`                 | current service registry                      |
-| `GET  /breakers`                 | live circuit breaker states                   |
-| `POST /book-appointment`         | run the saga `{ patientId, slot }`            |
-| `ALL  /api/<service>/<path>`     | pass-through to a registered service          |
+## Architecture
 
-### See the circuit breaker trip and recover
+```mermaid
+flowchart TD
+    C([Client]) --> G
+    G["Gateway :3000<br/>registry · circuit breakers · saga"]
+    G -->|HTTP| P["patient-service :4001<br/>patients (in memory)"]
+    G -->|HTTP| A["appointment-service :4002<br/>appointments (in memory)"]
+    G -->|HTTP| N["notification-service :4003<br/>mocked send"]
+```
+
+Each service registers with the gateway on startup and re-announces on a timer, so a service restarted on a different port is picked up automatically.
+
+## Book-appointment saga
+
+The gateway is the orchestrator. It drives each step and runs the compensation if one fails.
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant G as Gateway
+    participant A as Appointment
+    participant P as Patient
+    participant N as Notification
+
+    C->>G: POST /book-appointment {patientId, slot}
+    G->>A: 1. Reserve slot (pending)
+    G->>P: 2. Does the patient exist?
+    alt patient found
+        G->>N: 3. Send notification
+        alt notification sent
+            G->>A: Confirm (confirmed)
+            G-->>C: Booked
+        else notification failed
+            G->>A: Compensate (cancelled)
+            G-->>C: Booking failed
+        end
+    else 404 or error
+        G->>A: Compensate (cancelled)
+        G-->>C: Booking failed
+    end
+```
+
+The happy path ends with the appointment `confirmed`. A failed patient check or notification ends with it `cancelled`.
+
+## Circuit breaker
+
+The gateway keeps one breaker per service. It opens at **3 failures** and cools down for **5 seconds**.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Closed
+    Closed --> Open: failures reach 3
+    Open --> HalfOpen: 5s cooldown elapsed
+    HalfOpen --> Closed: probe succeeds
+    HalfOpen --> Open: probe fails
+```
+
+| State | Behaviour |
+|---|---|
+| Closed | Calls pass through. |
+| Open | Calls fail fast without reaching the service. |
+| Half-open | One probe call is let through. |
+
+Only a **5xx or a transport error** counts as a failure. A 404 is a valid answer (the service is up, it just has no such record), so it does not trip the breaker.
+
+### Watch it trip and recover
 
 ```bash
-# 1. kill the patient service
+# 1. Kill the patient service
 lsof -ti:4001 | xargs kill -9
 
-# 2. hammer it through the gateway — first 3 fail slow-ish, then fail fast
+# 2. Call it through the gateway: the first 3 fail, then the breaker fails fast
 for i in 1 2 3 4 5; do
   curl -s -o /dev/null -w "%{http_code}\n" http://localhost:3000/api/patient-service/patients/1
 done
 curl -s http://localhost:3000/breakers      # patient-service is "open"
 
-# 3. bring it back (even on a different port) and wait out the 5s cooldown
+# 3. Restart it on a different port and wait out the cooldown
 PORT=4009 npm run patient &
 sleep 6
-curl -s http://localhost:3000/api/patient-service/patients/1   # 200 again, breaker closed
+curl -s http://localhost:3000/api/patient-service/patients/1   # 200, breaker closed
 ```
+
+## API
+
+All requests go through the gateway on `:3000`.
+
+| Endpoint | Description |
+|---|---|
+| `POST /book-appointment` | Run the saga with `{ patientId, slot }` |
+| `ALL /api/<service>/<path>` | Pass through to a registered service |
+| `GET /services` | Current service registry |
+| `GET /breakers` | Live circuit breaker states |
 
 ## Tests
 
@@ -142,10 +146,9 @@ curl -s http://localhost:3000/api/patient-service/patients/1   # 200 again, brea
 npm test
 ```
 
-Covers the circuit breaker state transitions and both saga paths (happy path +
-compensation on a missing patient and on a failed notification).
+Covers the circuit breaker state transitions and the saga: the happy path, plus compensation for a missing patient and for a failed notification.
 
-## Layout
+## Project layout
 
 ```
 microsplit/
@@ -164,12 +167,13 @@ microsplit/
 └── tests/
 ```
 
-## Notes on the design
+## Design decisions
 
-- The registry lives inside the gateway rather than as a separate Consul/etcd —
-  simplest thing that demonstrates discovery at this scale.
-- Storage is in-memory per service. Restarting a service clears its data; that's
-  fine for a demo and keeps the "no shared database" boundary honest.
-- The saga is orchestrated (the gateway drives the steps) rather than
-  choreographed (services reacting to each other's events) — easier to read and
-  the compensation is explicit and visible per step.
+- **Registry inside the gateway** instead of Consul or etcd: the simplest thing that demonstrates discovery at this scale.
+- **In-memory storage per service:** restarting a service clears its data. That is fine for a demo and keeps the ownership boundary clear.
+- **Orchestration over choreography:** the flow is easier to read, and each compensation is explicit and visible.
+
+## Limitations
+
+- The registry and all service data live in memory and do not survive a restart.
+- The gateway is a single point of failure, since it handles routing, discovery and orchestration.

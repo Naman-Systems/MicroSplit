@@ -1,11 +1,13 @@
 import express from 'express';
 
 import { registerWithGateway } from '../../../shared/register.js';
+import { logEvent, requestLogger } from '../../../shared/logger.js';
 
 const PORT = Number(process.env.PORT ?? 4003);
 const SERVICE_NAME = 'notification-service';
 
 const app = express();
+app.use(requestLogger(SERVICE_NAME));
 app.use(express.json());
 
 app.get('/health', (_req, res) => {
@@ -17,11 +19,11 @@ app.get('/health', (_req, res) => {
 app.post('/notify', (req, res) => {
   const patientId = String(req.body?.patientId ?? '');
   const appointmentId = String(req.body?.appointmentId ?? '');
-  console.log(`confirmation sent to patient ${patientId} for appointment ${appointmentId}`);
+  logEvent('info', SERVICE_NAME, 'notification.simulated', { appointmentId });
   res.json({ sent: true, patientId, appointmentId });
 });
 
 app.listen(PORT, () => {
-  console.log(`${SERVICE_NAME} listening on ${PORT}`);
+  logEvent('info', SERVICE_NAME, 'service.started', { port: PORT });
   void registerWithGateway({ name: SERVICE_NAME, port: PORT });
 });

@@ -1,6 +1,7 @@
 import express from 'express';
 
 import { registerWithGateway } from '../../../shared/register.js';
+import { logEvent, requestLogger } from '../../../shared/logger.js';
 
 const PORT = Number(process.env.PORT ?? 4001);
 const SERVICE_NAME = 'patient-service';
@@ -25,6 +26,7 @@ seed('Ada Lovelace');
 seed('Alan Turing');
 
 const app = express();
+app.use(requestLogger(SERVICE_NAME));
 app.use(express.json());
 
 app.get('/health', (_req, res) => {
@@ -38,12 +40,14 @@ app.post('/patients', (req, res) => {
     return;
   }
   const patient = seed(name);
+  logEvent('info', SERVICE_NAME, 'patient.created', { patientId: patient.id });
   res.status(201).json(patient);
 });
 
 app.get('/patients/:id', (req, res) => {
   const patient = patients.get(req.params.id);
   if (!patient) {
+    logEvent('warn', SERVICE_NAME, 'patient.not_found', { patientId: req.params.id });
     res.status(404).json({ error: 'patient not found' });
     return;
   }
@@ -51,6 +55,6 @@ app.get('/patients/:id', (req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`${SERVICE_NAME} listening on ${PORT}`);
+  logEvent('info', SERVICE_NAME, 'service.started', { port: PORT, seededPatients: patients.size });
   void registerWithGateway({ name: SERVICE_NAME, port: PORT });
 });

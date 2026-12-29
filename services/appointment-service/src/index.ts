@@ -1,6 +1,7 @@
 import express from 'express';
 
 import { registerWithGateway } from '../../../shared/register.js';
+import { logEvent, requestLogger } from '../../../shared/logger.js';
 
 const PORT = Number(process.env.PORT ?? 4002);
 const SERVICE_NAME = 'appointment-service';
@@ -18,6 +19,7 @@ const appointments = new Map<string, Appointment>();
 let nextId = 1;
 
 const app = express();
+app.use(requestLogger(SERVICE_NAME));
 app.use(express.json());
 
 app.get('/health', (_req, res) => {
@@ -48,6 +50,7 @@ app.post('/appointments', (req, res) => {
   const id = String(nextId++);
   const appointment: Appointment = { id, patientId, slot, status: 'pending' };
   appointments.set(id, appointment);
+  logEvent('info', SERVICE_NAME, 'appointment.reserved', { appointmentId: id });
   res.status(201).json(appointment);
 });
 
@@ -59,6 +62,7 @@ app.post('/appointments/:id/confirm', (req, res) => {
     return;
   }
   appointment.status = 'confirmed';
+  logEvent('info', SERVICE_NAME, 'appointment.confirmed', { appointmentId: appointment.id });
   res.json(appointment);
 });
 
@@ -70,10 +74,11 @@ app.post('/appointments/:id/cancel', (req, res) => {
     return;
   }
   appointment.status = 'cancelled';
+  logEvent('warn', SERVICE_NAME, 'appointment.cancelled', { appointmentId: appointment.id });
   res.json(appointment);
 });
 
 app.listen(PORT, () => {
-  console.log(`${SERVICE_NAME} listening on ${PORT}`);
+  logEvent('info', SERVICE_NAME, 'service.started', { port: PORT });
   void registerWithGateway({ name: SERVICE_NAME, port: PORT });
 });

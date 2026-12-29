@@ -1,3 +1,5 @@
+import { logEvent } from './logger.js';
+
 // Small helper every service uses to announce itself to the gateway's
 // registry on startup, then keep announcing on a timer so a restart on a
 // different port (or a gateway restart) heals itself.
@@ -31,17 +33,26 @@ export async function registerWithGateway(opts: RegisterOptions): Promise<void> 
 
   for (let attempt = 1; attempt <= MAX_STARTUP_ATTEMPTS; attempt++) {
     if (await announce(opts.name, host, opts.port, gatewayUrl)) {
-      console.log(`${opts.name} registered with gateway at ${gatewayUrl}`);
+      logEvent('info', opts.name, 'service.registered', { gatewayUrl, host, port: opts.port });
       break;
     }
+    logEvent('warn', opts.name, 'service.registration.failed', {
+      attempt,
+      maxAttempts: MAX_STARTUP_ATTEMPTS,
+      gatewayUrl,
+    });
     if (attempt === MAX_STARTUP_ATTEMPTS) {
-      console.warn(`${opts.name} could not reach gateway at ${gatewayUrl} yet, will keep retrying`);
+      logEvent('warn', opts.name, 'service.registration.continuing_in_background', { gatewayUrl });
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
 
   const timer = setInterval(() => {
-    void announce(opts.name, host, opts.port, gatewayUrl);
+    void announce(opts.name, host, opts.port, gatewayUrl).then((registered) => {
+      if (!registered) {
+        logEvent('warn', opts.name, 'service.heartbeat.failed', { gatewayUrl });
+      }
+    });
   }, HEARTBEAT_MS);
   timer.unref();
 }

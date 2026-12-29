@@ -4,7 +4,9 @@ import { bookAppointmentSaga, type CallService } from '../gateway/src/saga/bookA
 
 // A fake stack that records every call and answers based on a small script,
 // so the saga can be exercised without any services running.
-function makeStack(overrides: Partial<Record<string, () => { status: number; body: unknown }>> = {}) {
+function makeStack(
+  overrides: Partial<Record<string, (path: string) => { status: number; body: unknown }>> = {},
+) {
   const calls: string[] = [];
   const callService: CallService = async (service, path, init = {}) => {
     const key = `${init.method ?? 'GET'} ${service}${path}`;
@@ -13,7 +15,7 @@ function makeStack(overrides: Partial<Record<string, () => { status: number; bod
     if (service === 'appointment-service' && path === '/appointments') {
       return { status: 201, body: { id: '42', status: 'pending' } };
     }
-    if (overrides[service]) return overrides[service]!();
+    if (overrides[service]) return overrides[service]!(path);
     if (service === 'patient-service') return { status: 200, body: { id: '1', name: 'Ada' } };
     if (service === 'notification-service') return { status: 200, body: { sent: true } };
     return { status: 200, body: {} };
@@ -54,6 +56,20 @@ describe('bookAppointmentSaga', () => {
     const result = await bookAppointmentSaga({ patientId: '1', slot: 'slot-a' }, callService);
 
     expect(result.status).toBe('failed');
+    expect(calls).toContain('POST appointment-service/appointments/42/cancel');
+  });
+
+  it('compensates when appointment confirmation is rejected', async () => {
+    const { callService, calls } = makeStack({
+      'appointment-service': (path) => path.endsWith('/confirm')
+        ? { status: 500, body: { error: 'confirmation failed' } }
+        : { status: 200, body: { status: 'cancelled' } },
+    });
+
+    const result = await bookAppointmentSaga({ patientId: '1', slot: 'slot-a' }, callService);
+
+    expect(result.status).toBe('failed');
+    expect(result.reason).toBe('appointment confirmation failed');
     expect(calls).toContain('POST appointment-service/appointments/42/cancel');
   });
 });

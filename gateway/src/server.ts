@@ -3,6 +3,7 @@ import express from 'express';
 import { CircuitBreaker, BreakerOpenError } from './circuitBreaker.js';
 import { register, lookup, list } from './discovery/registry.js';
 import { bookAppointmentSaga, type CallService, type ServiceResponse } from './saga/bookAppointmentSaga.js';
+import { logEvent, requestLogger } from '../../shared/logger.js';
 
 const PORT = Number(process.env.PORT ?? 3000);
 const REQUEST_TIMEOUT_MS = 2000;
@@ -35,11 +36,20 @@ async function fetchWithTimeout(url: string, init: RequestInit): Promise<Respons
 // as far as the breaker is concerned (a 404 is a valid answer, not an outage).
 const callService: CallService = async (service, path, init = {}) => {
   const breaker = breakerFor(service);
-  breaker.guard();
+  try {
+    breaker.guard();
+  } catch (err) {
+    logEvent('warn', 'gateway', 'service.request.blocked', {
+      service,
+      reason: (err as Error).message,
+    });
+    throw err;
+  }
 
   const target = lookup(service);
   if (!target) {
     breaker.onFailure();
+    logEvent('error', 'gateway', 'service.not_registered', { service });
     throw new Error(`service ${service} is not registered`);
   }
 
@@ -49,6 +59,12 @@ const callService: CallService = async (service, path, init = {}) => {
     requestInit.body = JSON.stringify(init.body);
   }
 
+  const startedAt = Date.now();
+  logEvent('info', 'gateway', 'service.request.started', {
+    service,
+    method: requestInit.method,
+  });
+
   try {
     const res = await fetchWithTimeout(`${target.url}${path}`, requestInit);
     if (res.status >= 500) {
@@ -57,14 +73,27 @@ const callService: CallService = async (service, path, init = {}) => {
       breaker.onSuccess();
     }
     const body = res.status === 204 ? null : await res.json().catch(() => null);
+    logEvent(res.status >= 500 ? 'error' : 'info', 'gateway', 'service.request.completed', {
+      service,
+      method: requestInit.method,
+      statusCode: res.status,
+      durationMs: Date.now() - startedAt,
+    });
     return { status: res.status, body } satisfies ServiceResponse;
   } catch (err) {
     breaker.onFailure();
+    logEvent('error', 'gateway', 'service.request.failed', {
+      service,
+      method: requestInit.method,
+      durationMs: Date.now() - startedAt,
+      error: (err as Error).message,
+    });
     throw err;
   }
 };
 
 const app = express();
+app.use(requestLogger('gateway'));
 app.use(express.json());
 
 app.get('/health', (_req, res) => {
@@ -81,7 +110,7 @@ app.post('/register', (req, res) => {
     return;
   }
   const instance = register(name, host, port);
-  console.log(`registered ${name} at ${instance.url}`);
+  logEvent('info', 'gateway', 'service.registered', { name, url: instance.url });
   res.status(201).json(instance);
 });
 
@@ -103,9 +132,16 @@ app.post('/book-appointment', async (req, res) => {
     return;
   }
   try {
+    logEvent('info', 'gateway', 'appointment.booking.requested');
     const result = await bookAppointmentSaga({ patientId, slot }, callService);
+    logEvent(result.status === 'booked' ? 'info' : 'warn', 'gateway', 'appointment.booking.finished', {
+      status: result.status,
+      appointmentId: result.appointmentId,
+      reason: result.reason,
+    });
     res.status(result.status === 'booked' ? 201 : 422).json(result);
   } catch (err) {
+    logEvent('error', 'gateway', 'appointment.booking.failed', { error: (err as Error).message });
     res.status(502).json({ status: 'failed', reason: (err as Error).message });
   }
 });
@@ -131,5 +167,5 @@ app.all('/api/:service/*', async (req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`gateway listening on ${PORT}`);
+  logEvent('info', 'gateway', 'service.started', { port: PORT });
 });
